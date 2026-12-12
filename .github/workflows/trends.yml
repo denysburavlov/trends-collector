@@ -1,0 +1,19 @@
+name: Тренди Google
+
+# Збирач списку трендів. Запускається ззовні (cron-job.org → workflow_dispatch) кожні 15 хвилин.
+# Секрет репозиторію TRENDS_SITES — JSON-масив сайтів (див. README.md).
+on:
+  workflow_dispatch:
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node tools/trends-collector.mjs
+        env:
+          TRENDS_SITES: ${{ secrets.TRENDS_SITES }}

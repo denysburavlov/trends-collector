@@ -8,20 +8,33 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sites = JSON.parse(process.env.TRENDS_SITES || '[]');
 if (!sites.length) { console.error('TRENDS_SITES порожній'); process.exit(1); }
 
+// Google відповідає 429, коли з однієї адреси (спільний IP GitHub) йде багато запитів поспіль: тому пауза між мовами,
+// різні User-Agent і зростаюча затримка між повторами
+const AGENTS = [
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15',
+  'Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:127.0) Gecko/20100101 Firefox/127.0',
+];
 async function load(site) {
-  const link = site.rss || `https://trends.google.com/trending/rss?geo=${encodeURIComponent(site.geo)}&hl=${encodeURIComponent(site.hl || 'en')}`;
-  for (let attempt = 1; attempt <= 4; attempt++) {
-    const res = await fetch(link, { headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36', accept: 'application/rss+xml,application/xml,text/xml;q=0.9,*/*;q=0.8', 'accept-language': site.hl || 'en' } });
+  const hl = site.hl || 'en';
+  const links = site.rss ? [site.rss] : [
+    `https://trends.google.com/trending/rss?geo=${encodeURIComponent(site.geo)}&hl=${encodeURIComponent(hl)}`,
+    `https://trends.google.com/trending/rss?geo=${encodeURIComponent(site.geo)}`,
+    `https://trends.google.com/trending/rss?geo=${encodeURIComponent(site.geo)}&hl=${encodeURIComponent(hl)}&hours=24`,
+  ];
+  const waits = [15000, 30000, 60000, 90000];
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const res = await fetch(links[(attempt - 1) % links.length], { headers: { 'user-agent': AGENTS[(attempt - 1) % AGENTS.length], accept: 'application/rss+xml,application/xml,text/xml;q=0.9,*/*;q=0.8', 'accept-language': hl } });
     if (res.ok) return parseTrends(await res.text());
     console.log(`${site.geo}: Google відповів ${res.status}, спроба ${attempt}`);
     if (res.status !== 429 && res.status < 500) break;
-    await sleep(attempt * 20000);
+    if (attempt < 5) await sleep(waits[attempt - 1] + Math.random() * 5000);
   }
   throw new Error(`${site.geo}: Google не віддав список трендів`);
 }
 
-let failed = 0;
-for (const site of sites) {
+async function run(site) {
   try {
     let list = [];
     try { list = await load(site); } catch (e) { console.log(String(e.message || e)); }
@@ -37,7 +50,24 @@ for (const site of sites) {
     if (!list.length) throw new Error(`${site.geo}: порожній список трендів`);
     const res = await fetch(`${site.url.replace(/\/$/, '')}/api/site/trends/push`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${site.password}` }, body: JSON.stringify({ lang: site.lang, trends: list, force: process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' }) });
     console.log(`[${site.lang}]: трендів ${list.length}, відповідь сайту ${res.status} ${(await res.text()).slice(0, 200)}`);
-    if (!res.ok) failed++;
-  } catch (e) { console.error(String(e.message || e)); failed++; }
+    return res.ok;
+  } catch (e) { console.error(String(e.message || e)); return false; }
+}
+
+// мови йдуть по черзі з паузою; ті, що не вдалися, повторюються наприкінці, коли Google «заспокоївся»
+const order = [...sites].sort(() => Math.random() - 0.5);
+let retry = [];
+for (const [i, site] of order.entries()) {
+  if (i) await sleep(8000 + Math.random() * 12000);
+  if (!(await run(site))) retry.push(site);
+}
+let failed = 0;
+if (retry.length) {
+  console.log(`Повтор для: ${retry.map((s) => s.lang).join(', ')}`);
+  await sleep(90000);
+  for (const [i, site] of retry.entries()) {
+    if (i) await sleep(20000 + Math.random() * 15000);
+    if (!(await run(site))) failed++;
+  }
 }
 process.exit(failed ? 1 : 0);
